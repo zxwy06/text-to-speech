@@ -3,8 +3,10 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { URL, fileURLToPath } from "node:url";
 import { EdgeTTS } from "node-edge-tts";
+import ffmpegPath from "ffmpeg-static";
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -301,42 +303,40 @@ function pickEnglishMeaning(text) {
 }
 
 async function synthesizeSegments(segments, profile, rate) {
-  const text = segmentsToReadableText(segments);
-  if (!text) throw new Error("\u8bed\u97f3\u670d\u52a1\u6ca1\u6709\u8fd4\u56de\u97f3\u9891\u3002");
-
-  const firstTextSegment = segments.find((segment) => segment.text);
-  const voice =
-    firstTextSegment?.lang === "chinese" && !/[\u0041-\u007a]/.test(text)
-      ? profile.chinese
-      : profile.english;
-  const tts = new EdgeTTS({
-    voice,
-    lang: voiceToLang(voice),
-    outputFormat: "audio-24khz-48kbitrate-mono-mp3",
-    rate,
-    timeout: 120000
-  });
-  const tempPath = path.join(os.tmpdir(), `tts-${crypto.randomBytes(12).toString("hex")}.mp3`);
+  const workDir = path.join(os.tmpdir(), `tts-${crypto.randomBytes(12).toString("hex")}`);
+  const files = [];
 
   try {
-    await tts.ttsPromise(text, tempPath);
-    return await fs.readFile(tempPath);
-  } finally {
-    await fs.rm(tempPath, { force: true });
-  }
-}
+    await fs.mkdir(workDir, { recursive: true });
 
-function segmentsToReadableText(segments) {
-  const parts = [];
-  for (const segment of segments) {
-    if (segment.text) {
-      parts.push(segment.text);
-    } else if (segment.breakMs) {
-      const commas = Math.max(1, Math.min(6, Math.round(segment.breakMs / 300)));
-      parts.push(",".repeat(commas));
+    for (const [index, segment] of segments.entries()) {
+      const filePath = path.join(workDir, `${String(index).padStart(4, "0")}.mp3`);
+      if (segment.breakMs) {
+        await createSilenceMp3(filePath, segment.breakMs);
+      } else if (segment.text) {
+        const voice = segment.lang === "chinese" ? profile.chinese : profile.english;
+        const tts = new EdgeTTS({
+          voice,
+          lang: voiceToLang(voice),
+          outputFormat: "audio-24khz-48kbitrate-mono-mp3",
+          rate,
+          timeout: 120000
+        });
+        await tts.ttsPromise(segment.text, filePath);
+      } else {
+        continue;
+      }
+      files.push(filePath);
     }
+
+    if (!files.length) throw new Error("\u8bed\u97f3\u670d\u52a1\u6ca1\u6709\u8fd4\u56de\u97f3\u9891\u3002");
+
+    const outputPath = path.join(workDir, "merged.mp3");
+    await mergeMp3Files(files, outputPath);
+    return await fs.readFile(outputPath);
+  } finally {
+    await fs.rm(workDir, { force: true, recursive: true });
   }
-  return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
 function voiceToLang(voice) {
@@ -369,13 +369,75 @@ function hash(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
-function makeSilentMp3(ms) {
-  const frame = Buffer.from([
-    0xff, 0xf3, 0x44, 0xc4, 0x00, 0x00, 0x03, 0x48, 0x00, 0x00, 0x00, 0x00,
-    0x4c, 0x41, 0x4d, 0x45, 0x33, 0x2e, 0x31, 0x30, 0x30
+async function createSilenceMp3(filePath, ms) {
+  const duration = Math.max(0.1, Number(ms) / 1000);
+  await runFfmpeg([
+    "-f",
+    "lavfi",
+    "-i",
+    "anullsrc=r=24000:cl=mono",
+    "-t",
+    duration.toFixed(3),
+    "-q:a",
+    "9",
+    "-acodec",
+    "libmp3lame",
+    "-ar",
+    "24000",
+    "-ac",
+    "1",
+    "-y",
+    filePath
   ]);
-  const frames = Math.max(1, Math.ceil(Number(ms) / 24));
-  return Buffer.concat(Array.from({ length: frames }, () => frame));
+}
+
+async function mergeMp3Files(files, outputPath) {
+  const listPath = path.join(path.dirname(outputPath), "concat.txt");
+  const list = files.map((file) => `file '${file.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n");
+  await fs.writeFile(listPath, list, "utf8");
+  await runFfmpeg([
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    listPath,
+    "-acodec",
+    "libmp3lame",
+    "-ar",
+    "24000",
+    "-ac",
+    "1",
+    "-b:a",
+    "48k",
+    "-y",
+    outputPath
+  ]);
+}
+
+function runFfmpeg(args) {
+  if (!ffmpegPath) {
+    return Promise.reject(new Error("ffmpeg-static is unavailable."));
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, ["-hide_banner", "-loglevel", "error", ...args], {
+      windowsHide: true
+    });
+    let stderr = "";
+
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
+      }
+    });
+  });
 }
 
 async function readJson(req) {
