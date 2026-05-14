@@ -9,6 +9,7 @@ const presets = {
 
 const rateValues = ["-20%", "-12%", "-8%", "-6%", "0%", "+8%", "+15%"];
 let activeAudioUrl = "";
+let pollTimer = null;
 
 init().catch((error) => setStatus(error.message, true));
 
@@ -25,6 +26,7 @@ async function init() {
   $("#mode").value = "balanced";
   $("#voiceProfile").value = "英中女声";
   $("#rate").value = "-6%";
+  setProgress(0);
 
   document.querySelectorAll(".preset").forEach((button) => {
     button.addEventListener("click", () => applyPreset(button.dataset.preset));
@@ -62,13 +64,15 @@ async function synthesize(preview) {
     return;
   }
 
+  clearPollTimer();
   setBusy(true);
-  setStatus(preview ? "正在生成试听音频 ..." : "正在生成 MP3 ...");
-  $("#progress").value = 35;
+  setProgress(1);
+  setStatus(preview ? "正在创建试听任务 ..." : "正在创建生成任务 ...");
   $("#downloadLink").hidden = true;
 
   try {
-    const result = await postJson("/api/synthesize", {
+    const job = await postJson("/api/synthesize", {
+      async: true,
       text,
       preview,
       template: $("#template").value,
@@ -81,23 +85,66 @@ async function synthesize(preview) {
       outputName: $("#outputName").value
     });
 
-    $("#progress").value = 100;
-    const url = `${result.url}?t=${Date.now()}`;
-    setPlayer(url);
-    setDownload(result.url, result.file);
-
-    if (preview) {
-      $("#player").play().catch(() => {});
-      setStatus(`试听已生成：${result.file}${result.cached ? "（来自缓存）" : ""}`);
-    } else {
-      downloadToLocal(result.url, result.file);
-      setStatus(`MP3 已生成，浏览器会下载到本地：${result.file}${result.cached ? "（来自缓存）" : ""}`);
-    }
+    await pollJob(job.statusUrl, preview);
   } catch (error) {
-    $("#progress").value = 0;
+    setProgress(0);
     setStatus(error.message, true);
-  } finally {
     setBusy(false);
+  }
+}
+
+function pollJob(statusUrl, preview) {
+  return new Promise((resolve) => {
+    const tick = async () => {
+      try {
+        const job = await getJson(statusUrl);
+        setProgress(job.progress || 0);
+        setStatus(job.message || "正在生成 ...");
+
+        if (job.state === "done") {
+          clearPollTimer();
+          handleResult(job.result, preview);
+          setBusy(false);
+          resolve();
+          return;
+        }
+
+        if (job.state === "error") {
+          clearPollTimer();
+          setProgress(0);
+          setStatus(job.error || "生成失败。", true);
+          setBusy(false);
+          resolve();
+          return;
+        }
+      } catch (error) {
+        clearPollTimer();
+        setProgress(0);
+        setStatus(error.message, true);
+        setBusy(false);
+        resolve();
+        return;
+      }
+
+      pollTimer = window.setTimeout(tick, 500);
+    };
+
+    tick();
+  });
+}
+
+function handleResult(result, preview) {
+  setProgress(100);
+  const url = `${result.url}?t=${Date.now()}`;
+  setPlayer(url);
+  setDownload(result.url, result.file);
+
+  if (preview) {
+    $("#player").play().catch(() => {});
+    setStatus(`试听已生成：${result.file}${result.cached ? "（来自缓存）" : ""}`);
+  } else {
+    downloadToLocal(result.url, result.file);
+    setStatus(`MP3 已生成，浏览器会下载到本地：${result.file}${result.cached ? "（来自缓存）" : ""}`);
   }
 }
 
@@ -138,6 +185,7 @@ function downloadToLocal(url, filename) {
 async function clearCache() {
   setStatus("正在清理缓存 ...");
   await postJson("/api/cache/clear", {});
+  setProgress(0);
   setStatus("缓存已清理。");
 }
 
@@ -146,10 +194,23 @@ function setBusy(busy) {
   $("#generate").disabled = busy;
 }
 
+function setProgress(value) {
+  const progress = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+  $("#progress").value = progress;
+  $("#progressText").textContent = `${progress}%`;
+}
+
 function setStatus(message, isError = false) {
   const status = $("#status");
   status.textContent = message;
   status.style.color = isError ? "#b91c1c" : "#4b5563";
+}
+
+function clearPollTimer() {
+  if (pollTimer) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
 }
 
 async function getJson(url) {

@@ -75,6 +75,8 @@ const mimeTypes = {
 };
 
 const MAX_PORT_ATTEMPTS = 20;
+const JOB_TTL_MS = 10 * 60 * 1000;
+const jobs = new Map();
 
 async function requestHandler(req, res) {
   try {
@@ -100,8 +102,23 @@ async function requestHandler(req, res) {
 
     if (req.method === "POST" && url.pathname === "/api/synthesize") {
       const body = await readJson(req);
+      if (body.async) {
+        const job = createJob(body);
+        return json(res, {
+          ok: true,
+          jobId: job.id,
+          statusUrl: `/api/jobs/${job.id}`
+        });
+      }
       const result = await synthesizeRequest(body);
       return json(res, result);
+    }
+
+    if (req.method === "GET" && url.pathname.startsWith("/api/jobs/")) {
+      const id = decodeURIComponent(url.pathname.slice("/api/jobs/".length));
+      const job = jobs.get(id);
+      if (!job) return json(res, { error: "任务不存在或已过期。" }, 404);
+      return json(res, serializeJob(job));
     }
 
     if (req.method === "POST" && url.pathname === "/api/cache/clear") {
@@ -152,7 +169,63 @@ function listenWithFallback(port, attempts = 0) {
   });
 }
 
-async function synthesizeRequest(body) {
+function createJob(body) {
+  const id = crypto.randomBytes(12).toString("hex");
+  const job = {
+    id,
+    state: "queued",
+    progress: 0,
+    message: "已加入生成队列。",
+    result: null,
+    error: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+  jobs.set(id, job);
+
+  queueMicrotask(async () => {
+    try {
+      updateJob(job, { state: "running", progress: 1, message: "正在准备文本..." });
+      const result = await synthesizeRequest(body, (progress, message) => {
+        updateJob(job, { progress, message });
+      });
+      updateJob(job, {
+        state: "done",
+        progress: 100,
+        message: "生成完成。",
+        result
+      });
+    } catch (error) {
+      updateJob(job, {
+        state: "error",
+        progress: 0,
+        message: "生成失败。",
+        error: error.message || "Server error"
+      });
+    }
+  });
+
+  setTimeout(() => jobs.delete(id), JOB_TTL_MS).unref?.();
+  return job;
+}
+
+function updateJob(job, patch) {
+  Object.assign(job, patch, { updatedAt: Date.now() });
+}
+
+function serializeJob(job) {
+  return {
+    ok: true,
+    id: job.id,
+    state: job.state,
+    progress: job.progress,
+    message: job.message,
+    result: job.result,
+    error: job.error
+  };
+}
+
+async function synthesizeRequest(body, onProgress = () => {}) {
   const text = String(body.text || "").trim();
   if (!text) throw new Error("\u8bf7\u8f93\u5165\u8981\u8f6c\u6362\u7684\u6587\u5b57\u3002");
   if (text.length > MAX_TEXT_LENGTH) {
@@ -165,6 +238,7 @@ async function synthesizeRequest(body) {
   const outputName = preview ? `_tts_preview_${Date.now()}.mp3` : filename;
   const outputPath = path.join(OUTPUT_DIR, outputName);
   await fs.mkdir(OUTPUT_DIR, { recursive: true });
+  onProgress(5, "正在解析文本...");
 
   const profile = voiceProfiles[body.voiceProfile] || voiceProfiles[zh.femaleMixed];
   const rate = normalizeRate(body.rate || "-6%", modes[body.mode]?.rateOffset || 0);
@@ -181,6 +255,7 @@ async function synthesizeRequest(body) {
   if (body.useCache !== false) {
     try {
       await fs.copyFile(cachePath, outputPath);
+      onProgress(100, "已从缓存读取音频。");
       return {
         ok: true,
         cached: true,
@@ -192,12 +267,15 @@ async function synthesizeRequest(body) {
     }
   }
 
-  const audio = await synthesizeSegments(segments, profile, rate);
+  onProgress(8, "正在生成语音片段...");
+  const audio = await synthesizeSegments(segments, profile, rate, onProgress);
+  onProgress(96, "正在保存 MP3...");
   await fs.writeFile(outputPath, audio);
   if (body.useCache !== false) {
     await fs.mkdir(CACHE_DIR, { recursive: true });
     await fs.writeFile(cachePath, audio);
   }
+  onProgress(100, "生成完成。");
 
   return {
     ok: true,
@@ -343,9 +421,11 @@ function normalizePartOfSpeech(text) {
     .trim();
 }
 
-async function synthesizeSegments(segments, profile, rate) {
+async function synthesizeSegments(segments, profile, rate, onProgress = () => {}) {
   const workDir = path.join(os.tmpdir(), `tts-${crypto.randomBytes(12).toString("hex")}`);
   const files = [];
+  const totalUnits = Math.max(1, segments.length + 1);
+  let completedUnits = 0;
 
   try {
     await fs.mkdir(workDir, { recursive: true });
@@ -353,9 +433,11 @@ async function synthesizeSegments(segments, profile, rate) {
     for (const [index, segment] of segments.entries()) {
       const filePath = path.join(workDir, `${String(index).padStart(4, "0")}.mp3`);
       if (segment.breakMs) {
+        onProgress(scaleProgress(completedUnits, totalUnits), `正在添加停顿 ${index + 1}/${segments.length}...`);
         await createSilenceMp3(filePath, segment.breakMs);
       } else if (segment.text) {
         const voice = segment.lang === "chinese" ? profile.chinese : profile.english;
+        onProgress(scaleProgress(completedUnits, totalUnits), `正在生成语音 ${index + 1}/${segments.length}...`);
         const tts = new EdgeTTS({
           voice,
           lang: voiceToLang(voice),
@@ -368,16 +450,24 @@ async function synthesizeSegments(segments, profile, rate) {
         continue;
       }
       files.push(filePath);
+      completedUnits += 1;
+      onProgress(scaleProgress(completedUnits, totalUnits), `已完成 ${completedUnits}/${segments.length} 个片段。`);
     }
 
     if (!files.length) throw new Error("\u8bed\u97f3\u670d\u52a1\u6ca1\u6709\u8fd4\u56de\u97f3\u9891\u3002");
 
     const outputPath = path.join(workDir, "merged.mp3");
+    onProgress(92, "正在合并音频...");
     await mergeMp3Files(files, outputPath);
+    onProgress(95, "音频合并完成。");
     return await fs.readFile(outputPath);
   } finally {
     await fs.rm(workDir, { force: true, recursive: true });
   }
+}
+
+function scaleProgress(completedUnits, totalUnits) {
+  return Math.min(90, 10 + Math.round((completedUnits / totalUnits) * 80));
 }
 
 function voiceToLang(voice) {
