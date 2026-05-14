@@ -200,7 +200,10 @@ function buildSegments(input, options) {
   const segments = [];
   for (const entry of entries) {
     addEnglish(segments, entry.word);
-    if (options.spellWords) addEnglish(segments, spellWord(entry.word));
+    if (options.spellWords) {
+      addEnglish(segments, spellWord(entry.word));
+      addEnglish(segments, entry.word);
+    }
     addBreak(segments, options.pause);
 
     if (options.template === "wordsOnly") continue;
@@ -252,7 +255,7 @@ function parseVocabulary(input) {
     if (wordLine) {
       current = {
         word: wordLine[1].trim(),
-        meaning: wordLine[2].trim(),
+        meaning: normalizePartOfSpeech(wordLine[2].trim()),
         englishMeaning: pickEnglishMeaning(wordLine[2])
       };
       entries.push(current);
@@ -300,6 +303,24 @@ function spellWord(word) {
 function pickEnglishMeaning(text) {
   const value = String(text || "").trim();
   return /[\u3400-\u9fff]/.test(value) ? "" : value;
+}
+
+function normalizePartOfSpeech(text) {
+  return String(text || "")
+    .replace(/\bpron\.\s*/gi, "\u4ee3\u8bcd ")
+    .replace(/\bvi\.\s*/gi, "\u4e0d\u53ca\u7269\u52a8\u8bcd ")
+    .replace(/\bvt\.\s*/gi, "\u53ca\u7269\u52a8\u8bcd ")
+    .replace(/\badj\.\s*/gi, "\u5f62\u5bb9\u8bcd ")
+    .replace(/\badv\.\s*/gi, "\u526f\u8bcd ")
+    .replace(/\bprep\.\s*/gi, "\u4ecb\u8bcd ")
+    .replace(/\bconj\.\s*/gi, "\u8fde\u8bcd ")
+    .replace(/\binterj\.\s*/gi, "\u611f\u53f9\u8bcd ")
+    .replace(/\bart\.\s*/gi, "\u51a0\u8bcd ")
+    .replace(/\bnum\.\s*/gi, "\u6570\u8bcd ")
+    .replace(/\bn\.\s*/gi, "\u540d\u8bcd ")
+    .replace(/\bv\.\s*/gi, "\u52a8\u8bcd ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 async function synthesizeSegments(segments, profile, rate) {
