@@ -74,7 +74,9 @@ const mimeTypes = {
   ".ico": "image/x-icon"
 };
 
-const server = http.createServer(async (req, res) => {
+const MAX_PORT_ATTEMPTS = 20;
+
+async function requestHandler(req, res) {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host}`);
 
@@ -126,11 +128,29 @@ const server = http.createServer(async (req, res) => {
     console.error(error);
     json(res, { error: error.message || "Server error" }, 500);
   }
-});
+}
 
-server.listen(PORT, HOST, () => {
-  console.log(`TTS Studio running at http://${HOST}:${PORT}`);
-});
+listenWithFallback(PORT);
+
+function listenWithFallback(port, attempts = 0) {
+  const server = http.createServer(requestHandler);
+
+  server.once("error", (error) => {
+    if (error.code === "EADDRINUSE" && attempts < MAX_PORT_ATTEMPTS) {
+      const nextPort = port + 1;
+      console.warn(`Port ${port} is in use, trying ${nextPort}...`);
+      server.close();
+      listenWithFallback(nextPort, attempts + 1);
+      return;
+    }
+    throw error;
+  });
+
+  server.listen(port, HOST, () => {
+    const hostForBrowser = HOST === "0.0.0.0" ? "127.0.0.1" : HOST;
+    console.log(`TTS Studio running at http://${hostForBrowser}:${port}`);
+  });
+}
 
 async function synthesizeRequest(body) {
   const text = String(body.text || "").trim();
