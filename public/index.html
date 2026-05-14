@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TTS Studio</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div class="brand">TTS Studio</div>
+      <div class="subtitle">四/六级词表音频工具</div>
+      <button class="preset" data-preset="complete">四六级完整</button>
+      <button class="preset" data-preset="recite">背诵模式</button>
+      <button class="preset" data-preset="selfTest">英文自测</button>
+      <button class="preset" data-preset="wordsOnly">只读单词</button>
+    </aside>
+
+    <main class="app">
+      <header class="topbar">
+        <div>
+          <h1>文字转语音 MP3</h1>
+          <p>支持单词、释义、例句和翻译输入，生成后可直接下载到本地。</p>
+        </div>
+      </header>
+
+      <section class="input-panel">
+        <label for="text">文本输入</label>
+        <textarea id="text" spellcheck="false">cricket /ˈkrɪkɪt/ n. 蟋蟀；板球
+例句：The chirp of a cricket broke the silence of the night.
+翻译：蟋蟀的鸣叫声打破了夜晚的寂静。</textarea>
+      </section>
+
+      <section class="controls">
+        <div class="panel">
+          <h2>朗读规则</h2>
+          <div class="grid">
+            <label>模板<select id="template"></select></label>
+            <label>停顿<select id="pause"></select></label>
+            <label>模式<select id="mode"></select></label>
+            <label>音色<select id="voiceProfile"></select></label>
+            <label>语速<select id="rate"></select></label>
+            <label class="check"><input type="checkbox" id="spellWords" /> 拼读单词</label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>输出设置</h2>
+          <label>文件名<input id="outputName" value="tts_output.mp3" /></label>
+          <label class="check"><input type="checkbox" id="useCache" checked /> 使用缓存加速</label>
+          <button id="clearCache" class="secondary">清理缓存</button>
+        </div>
+      </section>
+
+      <section class="actions">
+        <button id="preview">试听</button>
+        <button id="generate">生成并下载 MP3</button>
+        <progress id="progress" max="100" value="0"></progress>
+        <div id="status">准备就绪。</div>
+        <audio id="player" controls preload="metadata"></audio>
+        <a id="downloadLink" class="download" href="#" download hidden>下载 MP3</a>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

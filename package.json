@@ -1,0 +1,18 @@
+{
+  "name": "tts-studio-node",
+  "version": "1.0.0",
+  "description": "Text to speech MP3 generator built with Node.js.",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "node-edge-tts": "^1.2.10"
+  }
+}
